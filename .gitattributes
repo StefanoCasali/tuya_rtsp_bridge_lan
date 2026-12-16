@@ -1,0 +1,3 @@
+# I file finiscono in un container Linux: servono fine riga LF anche su Windows
+* text=auto eol=lf
+*.png binary

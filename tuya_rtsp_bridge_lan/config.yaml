@@ -1,0 +1,29 @@
+name: "Tuya RTSP Bridge (PTZ locale)"
+version: "1.2.6-lan1"
+slug: tuya_rtsp_bridge_lan
+description: "Tuya RTSP Bridge 1.2.6 (commit 226b082) con pan/tilt in LAN che ritrova da solo le camere quando cambia IP."
+url: "https://github.com/DanEng1982/tuya-rtsp-bridge"
+arch:
+  - amd64
+  - aarch64
+  - armv7
+init: false
+startup: application
+boot: auto
+host_network: true
+ports:
+  8787/tcp: 8787
+  8554/tcp: 8554
+ports_description:
+  8787/tcp: Web UI / API (Create QR, camera list)
+  8554/tcp: RTSP for NVR clients
+map:
+  - addon_config:rw
+  - data:rw
+options: {}
+schema: {}
+panel_icon: mdi:cctv
+panel_title: Tuya RTSP
+homeassistant_api: false
+hassio_api: false
+apparmor: true

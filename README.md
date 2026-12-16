@@ -1,0 +1,53 @@
+# Tuya RTSP Bridge (PTZ locale): add-on per Home Assistant
+
+Versione dell'add-on [Tuya RTSP Bridge](https://github.com/DanEng1982/tuya-rtsp-bridge)
+(1.2.6, fissata al commit `226b082`) con una modifica al pan/tilt locale.
+
+Il bridge originale verifica ogni camera con una richiesta di stato via LAN prima di
+inviarle i comandi. Alcune camere Tuya (per esempio le SwitchBot Pan/Tilt Cam di prima
+generazione) accettano i comandi pan/tilt ma non rispondono a quella richiesta, quindi
+il bridge le scarta e ricade sul cloud.
+
+Questa versione:
+
+- trova ogni camera dal suo annuncio UDP in rete (ID dispositivo, IP e versione del
+  protocollo), senza richiesta di stato;
+- se un comando non arriva (per esempio perché l'IP è cambiato), dimentica l'indirizzo,
+  ritrova la camera e ripete il comando una volta;
+- salva la chiave locale nella cartella dati privata dell'add-on, così dopo un riavvio
+  i comandi partono subito.
+
+Video, porte (8554 RTSP, 8787 interfaccia web) e funzioni sono quelle dell'originale.
+L'avvio dello streaming passa ancora dal cloud Tuya.
+
+## Installazione
+
+1. Nello store dei componenti aggiuntivi: **⋮ → Repository**, aggiungi
+   `https://github.com/StefanoCasali/tuya_rtsp_bridge_lan`.
+2. **⋮ → Controlla aggiornamenti**, installa **Tuya RTSP Bridge (PTZ locale)**.
+   La compilazione richiede alcuni minuti.
+3. Avvia l'add-on, apri `http://IP-HOME-ASSISTANT:8787`, crea il QR e confermalo
+   nell'app Smart Life, poi **Refresh cameras**.
+
+Non può girare insieme all'add-on originale: usano le stesse porte.
+
+## Come funziona la modifica
+
+`tuya_rtsp_bridge_lan/patch_ptz.py` viene applicato a `src/local_ptz.py` durante la
+compilazione. Se il codice di partenza non corrisponde a quello atteso, la compilazione
+si ferma con un errore invece di produrre un add-on rotto.
+
+Per passare a una versione più recente del bridge, aggiorna il commit in `build.yaml` e
+`Dockerfile` e alza `version` in `config.yaml`.
+
+## Sicurezza
+
+L'interfaccia web (8787) e lo stream RTSP (8554) non hanno password: non esporli fuori
+dalla rete di casa.
+
+## Licenza
+
+MIT, come il progetto originale (vedi `LICENSE`). Il bridge è opera dei contributori di
+[tuya-rtsp-bridge](https://github.com/DanEng1982/tuya-rtsp-bridge) e del motore
+[tuya-ipc-terminal](https://github.com/seydx/tuya-ipc-terminal). Repository non affiliato
+a Tuya, SwitchBot né ai progetti originali.
