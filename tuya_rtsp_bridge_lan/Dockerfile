@@ -7,12 +7,14 @@ ARG REPO_REF=226b08259c531335150d2470b9785c95653e0cb5
 FROM golang:1.23-bookworm AS engine
 ARG REPO_URL
 ARG REPO_REF
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+COPY patch_engine.py /tmp/patch_engine.py
 RUN git init -q repo && cd repo \
     && git fetch -q --depth 1 "${REPO_URL}" "${REPO_REF}" && git checkout -q FETCH_HEAD \
     && cd vendor/tuya-ipc-terminal \
+    && python3 /tmp/patch_engine.py pkg/rtsp/bridge.go \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/tuya-ipc-terminal .
 
 FROM ${BUILD_FROM}
@@ -21,7 +23,7 @@ ARG REPO_REF
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl ffmpeg git python3 python3-pip \
+        ca-certificates curl ffmpeg git procps python3 python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

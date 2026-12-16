@@ -1,7 +1,8 @@
 # Tuya RTSP Bridge (PTZ locale): add-on per Home Assistant
 
 Versione dell'add-on [Tuya RTSP Bridge](https://github.com/DanEng1982/tuya-rtsp-bridge)
-(1.2.6, fissata al commit `226b082`) con una modifica al pan/tilt locale.
+(1.2.6, fissata al commit `226b082`) con una modifica al pan/tilt locale e una
+correzione al motore video.
 
 Il bridge originale verifica ogni camera con una richiesta di stato via LAN prima di
 inviarle i comandi. Alcune camere Tuya (per esempio le SwitchBot Pan/Tilt Cam di prima
@@ -15,7 +16,10 @@ Questa versione:
 - se un comando non arriva (per esempio perché l'IP è cambiato), dimentica l'indirizzo,
   ritrova la camera e ripete il comando una volta;
 - salva la chiave locale nella cartella dati privata dell'add-on, così dopo un riavvio
-  i comandi partono subito.
+  i comandi partono subito;
+- rinuncia dopo 25 secondi se una camera non risponde. Nell'originale l'attesa è senza
+  limite: una camera spenta può bloccare, dopo qualche minuto, il video di tutte;
+- installa `procps`, che serve al watchdog interno per riavviare il motore video.
 
 Video, porte (8554 RTSP, 8787 interfaccia web) e funzioni sono quelle dell'originale.
 L'avvio dello streaming passa ancora dal cloud Tuya.
@@ -33,8 +37,8 @@ Non può girare insieme all'add-on originale: usano le stesse porte.
 
 ## Come funziona la modifica
 
-`tuya_rtsp_bridge_lan/patch_ptz.py` viene applicato a `src/local_ptz.py` durante la
-compilazione. Se il codice di partenza non corrisponde a quello atteso, la compilazione
+Durante la compilazione `patch_ptz.py` viene applicato a `src/local_ptz.py` e
+`patch_engine.py` a `pkg/rtsp/bridge.go` del motore. Se il codice di partenza non corrisponde a quello atteso, la compilazione
 si ferma con un errore invece di produrre un add-on rotto.
 
 Per passare a una versione più recente del bridge, aggiorna il commit in `build.yaml` e

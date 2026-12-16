@@ -1,5 +1,5 @@
 name: "Tuya RTSP Bridge (PTZ locale)"
-version: "1.2.6-lan1"
+version: "1.2.6-lan2"
 slug: tuya_rtsp_bridge_lan
 description: "Tuya RTSP Bridge 1.2.6 (commit 226b082) con pan/tilt in LAN che ritrova da solo le camere quando cambia IP."
 url: "https://github.com/DanEng1982/tuya-rtsp-bridge"
