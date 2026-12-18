@@ -19,6 +19,10 @@ Questa versione:
   i comandi partono subito;
 - rinuncia dopo 25 secondi se una camera non risponde. Nell'originale l'attesa è senza
   limite: una camera spenta può bloccare, dopo qualche minuto, il video di tutte;
+- considera avviato un flusso SD H.264 appena la connessione WebRTC è attiva.
+  Nell'originale l'avvio risultava concluso solo per l'HD: per l'SD restava in sospeso
+  per sempre, anche con il video che scorreva, e con il limite di 25 secondi lo stream
+  veniva chiuso dopo 25 secondi di video;
 - usa una sola connessione MQTT al cloud Tuya per tutte le camere. Nell'originale ogni
   stream chiede nuove credenziali e apre una connessione sua, ma Tuya ne tiene una sola
   per account: ogni nuova connessione fa cadere la precedente, e con più camere (o SD e HD

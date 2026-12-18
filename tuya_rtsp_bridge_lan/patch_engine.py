@@ -8,6 +8,9 @@ pkg/rtsp/bridge.go
   lock, and from then on every RTSP client hangs, for all cameras.
   - give up after a timeout
   - release peer connection, MQTT client and camera session when the start fails
+  Start() only finished for HD streams: for SD H.264 it never returned, even with the
+  video flowing, so with the timeout every SD stream was torn down after 25 s.
+  - an H.264 stream has started when its WebRTC connection is up, SD as well as HD
 
 pkg/tuya/mqtt.go (and the MQTT setup in bridge.go)
   Every stream fetched new MQTT credentials and opened its own MQTT connection. Tuya keeps
@@ -149,6 +152,21 @@ replace_once(
 			&mqttConfig.Result,
 		)
 	})
+""",
+)
+replace_once(
+    """			if !wb.isHEVC && wb.resolution == "hd" {
+				_ = wb.cameraClient.SendResolution(0)
+				wb.waiter.Done(nil)
+			}
+""",
+    """			if !wb.isHEVC {
+				if wb.resolution == "hd" {
+					_ = wb.cameraClient.SendResolution(0)
+				}
+				// SD too, or Start() never returns (patch)
+				wb.waiter.Done(nil)
+			}
 """,
 )
 replace_once("wb.mqttClient.Connected.Wait()", 'waitTimeout(&wb.mqttClient.Connected, "mqtt")')
