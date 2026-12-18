@@ -1,25 +1,60 @@
-"""Patch pkg/rtsp/bridge.go of tuya-ipc-terminal (bridge commit 226b082).
+"""Patch the tuya-ipc-terminal engine vendored in tuya-rtsp-bridge (commit 226b082).
 
-Start() waits without limit for a camera that never answers, while holding the bridge
-lock. After 5 minutes the cleanup routine blocks on that lock while holding the server
-lock, and from then on every RTSP client hangs, for all cameras.
-- give up after a timeout
-- release peer connection and MQTT client when the start fails
+Usage: patch_engine.py <engine dir>   (vendor/tuya-ipc-terminal)
+
+pkg/rtsp/bridge.go
+  Start() waits without limit for a camera that never answers, while holding the bridge
+  lock. After 5 minutes the cleanup routine blocks on that lock while holding the server
+  lock, and from then on every RTSP client hangs, for all cameras.
+  - give up after a timeout
+  - release peer connection, MQTT client and camera session when the start fails
+
+pkg/tuya/mqtt.go
+  Every stream opened its own MQTT connection, all with the same client ID (web_<msid>).
+  The broker drops the older connection when a new one arrives with the same ID, so with
+  several cameras (or SD + HD) the connections kept kicking each other out and the camera
+  answers were lost ("no answer", "camera client disconnected").
+  - one MQTT connection per account, shared by all streams and reference counted
+  - the camera session map is locked (it is now used by several streams at once)
+  - after a reconnect the client is usable again (closed stayed true for ever)
+
+pkg/rtsp/server.go
+  A stream whose WebRTC connection failed or dropped kept its RTSP clients connected
+  without sending anything, until the client's own timeout.
+  - close the RTSP clients of a stream that failed to start or lost its connection,
+    so they reconnect at once and get a fresh stream
+  - removing a stopped stream from the map no longer removes a newer one with the same id
+
 Fails the build if the source does not match what this patch expects."""
+import os
 import sys
 
-path = sys.argv[1]
-src = open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
+root = sys.argv[1]
+src = ""
+name = ""
+
+
+def load(rel):
+    global src, name
+    name = rel
+    src = open(os.path.join(root, rel), encoding="utf-8", newline="").read().replace("\r\n", "\n")
+
+
+def save():
+    open(os.path.join(root, name), "w", encoding="utf-8", newline="\n").write(src)
+    print(f"patch_engine: {name} patched")
 
 
 def replace_once(old, new):
     global src
     n = src.count(old)
     if n != 1:
-        sys.exit(f"patch_engine: expected 1 match, found {n}: {old[:60]!r}")
+        sys.exit(f"patch_engine: {name}: expected 1 match, found {n}: {old[:60]!r}")
     src = src.replace(old, new)
 
 
+# --- pkg/rtsp/bridge.go ------------------------------------------------------------
+load("pkg/rtsp/bridge.go")
 replace_once(
     """func (wb *WebRTCBridge) Start() error {
 	wb.mutex.Lock()
@@ -47,6 +82,9 @@ func (wb *WebRTCBridge) releaseFailedStart() {
 	go func() {
 		if camera != nil {
 			camera.SendDisconnect()
+			if mqttClient != nil {
+				mqttClient.RemoveCameraClient(camera.SessionId)
+			}
 		}
 		if peer != nil {
 			peer.Close()
@@ -74,6 +112,208 @@ func (wb *WebRTCBridge) Start() (err error) {
 )
 replace_once("wb.mqttClient.Connected.Wait()", 'waitTimeout(&wb.mqttClient.Connected, "mqtt")')
 replace_once("wb.waiter.Wait()", 'waitTimeout(&wb.waiter, "camera")')
+# the MQTT connection is shared now: forget this camera session before releasing it
+replace_once(
+    """	// Stop MQTT client
+	if wb.mqttClient != nil {
+		wb.mqttClient.Stop()
+	}
+""",
+    """	// Stop MQTT client
+	if wb.mqttClient != nil {
+		if wb.cameraClient != nil {
+			wb.mqttClient.RemoveCameraClient(wb.cameraClient.SessionId)
+		}
+		wb.mqttClient.Stop()
+	}
+""",
+)
+save()
 
-open(path, "w", encoding="utf-8", newline="\n").write(src)
-print("patch_engine: bridge.go patched")
+# --- pkg/tuya/mqtt.go --------------------------------------------------------------
+load("pkg/tuya/mqtt.go")
+replace_once('\t"fmt"\n\t"time"\n', '\t"fmt"\n\t"sync"\n\t"time"\n')
+replace_once(
+    """	cameras        map[string]*MQTTCameraClient // sessionId -> camera
+	closed         bool
+	Connected      utils.Waiter
+}
+""",
+    """	cameras        map[string]*MQTTCameraClient // sessionId -> camera
+	closed         bool
+	Connected      utils.Waiter
+
+	// shared connection (patch)
+	key   string
+	refs  int
+	camMu sync.Mutex
+}
+
+// One MQTT connection per account, shared by every stream (patch). The broker allows
+// one connection per client ID, and the client ID is the same for every stream.
+var (
+	sharedMqttMu sync.Mutex
+	sharedMqtt   = map[string]*MQTTClient{}
+)
+
+// mqttReady tells whether a shared connection can be handed to one more stream.
+func mqttReady(c *MQTTClient) bool {
+	if !c.mqtt.IsConnectionOpen() {
+		return false
+	}
+	ch := c.Connected.WaitChan()
+	if ch == nil {
+		return c.Connected.Wait() == nil
+	}
+	select {
+	case err := <-ch:
+		return err == nil
+	case <-time.After(15 * time.Second):
+		return false
+	}
+}
+
+func NewMqttClient(clientId, mobileMqttsUrl string, mqttConfig *MQTConfig) (*MQTTClient, error) {
+	key := mobileMqttsUrl + "|" + mqttConfig.Msid
+
+	sharedMqttMu.Lock()
+	defer sharedMqttMu.Unlock()
+
+	if c, ok := sharedMqtt[key]; ok {
+		if mqttReady(c) {
+			c.refs++
+			return c, nil
+		}
+		// broken: leave it to the streams still holding it, open a new one
+		delete(sharedMqtt, key)
+	}
+
+	c, err := newMqttClient(clientId, mobileMqttsUrl, mqttConfig)
+	if err != nil {
+		return nil, err
+	}
+	c.key = key
+	c.refs = 1
+	sharedMqtt[key] = c
+	return c, nil
+}
+""",
+)
+replace_once(
+    "func NewMqttClient(clientId, mobileMqttsUrl string, mqttConfig *MQTConfig) (*MQTTClient, error) {\n\tclient := &MQTTClient{",
+    "func newMqttClient(clientId, mobileMqttsUrl string, mqttConfig *MQTConfig) (*MQTTClient, error) {\n\tclient := &MQTTClient{",
+)
+replace_once(
+    """func (c *MQTTClient) Stop() {
+	if c.mqtt != nil {
+		c.mqtt.Disconnect(250)
+		c.closed = true
+	}
+}
+""",
+    """func (c *MQTTClient) Stop() {
+	sharedMqttMu.Lock()
+	c.refs--
+	last := c.refs <= 0
+	if last && sharedMqtt[c.key] == c {
+		delete(sharedMqtt, c.key)
+	}
+	sharedMqttMu.Unlock()
+
+	if last && c.mqtt != nil {
+		c.mqtt.Disconnect(250)
+		c.closed = true
+	}
+}
+""",
+)
+replace_once(
+    """func (c *MQTTClient) AddCameraClient(sessionId string, cameraClient *MQTTCameraClient) {
+	if c.cameras == nil {""",
+    """func (c *MQTTClient) AddCameraClient(sessionId string, cameraClient *MQTTCameraClient) {
+	c.camMu.Lock()
+	defer c.camMu.Unlock()
+	if c.cameras == nil {""",
+)
+replace_once(
+    """func (c *MQTTClient) RemoveCameraClient(sessionId string) {
+	if c.cameras == nil {""",
+    """func (c *MQTTClient) RemoveCameraClient(sessionId string) {
+	c.camMu.Lock()
+	defer c.camMu.Unlock()
+	if c.cameras == nil {""",
+)
+replace_once(
+    """	core.Logger.Trace().Msgf("Subscribed")
+	c.Connected.Done(nil)""",
+    """	core.Logger.Trace().Msgf("Subscribed")
+	c.closed = false
+	c.Connected.Done(nil)""",
+)
+replace_once(
+    "\tcameraClient, ok := c.cameras[sessionId]\n",
+    "\tc.camMu.Lock()\n\tcameraClient, ok := c.cameras[sessionId]\n\tc.camMu.Unlock()\n",
+)
+save()
+
+# --- pkg/rtsp/server.go ------------------------------------------------------------
+load("pkg/rtsp/server.go")
+replace_once(
+    """			// Only stop if no clients are connected
+			stream.mutex.Lock()
+			clientCount := len(stream.clients)
+			stream.mutex.Unlock()
+
+			if clientCount == 0 {
+				stream.stopStreamInternal()
+			}
+""",
+    """			// A stream that lost its connection sends nothing any more: stop it and
+			// let its clients reconnect to a fresh one (patch). While connecting,
+			// startStream handles the failure.
+			stream.mutex.Lock()
+			if stream.active {
+				stream.stopStreamInternal()
+				stream.dropClients()
+			} else if len(stream.clients) == 0 {
+				stream.stopStreamInternal()
+			}
+			stream.mutex.Unlock()
+""",
+)
+replace_once(
+    """		core.Logger.Error().Err(err).Msg("Failed to start WebRTC bridge")
+		cs.mutex.Lock()
+		cs.stopStreamInternal()
+		cs.mutex.Unlock()
+""",
+    """		core.Logger.Error().Err(err).Msg("Failed to start WebRTC bridge")
+		cs.mutex.Lock()
+		cs.stopStreamInternal()
+		cs.dropClients()
+		cs.mutex.Unlock()
+""",
+)
+replace_once(
+    """func (s *RTSPServer) removeStream(streamId string) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	if _, exists := s.streams[streamId]; exists {""",
+    """// dropClients closes the RTSP connections of a stream that sends no video, so the
+// clients reconnect at once instead of waiting for their own timeout (patch).
+// The caller holds cs.mutex.
+func (cs *CameraStream) dropClients() {
+	for _, client := range cs.clients {
+		client.conn.Close()
+	}
+}
+
+func (s *RTSPServer) removeStream(streamId string, stream *CameraStream) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	if current, exists := s.streams[streamId]; exists && current == stream {""",
+)
+replace_once("cs.server.removeStream(cs.streamId)", "cs.server.removeStream(cs.streamId, cs)")
+save()
