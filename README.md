@@ -20,9 +20,9 @@ Questa versione:
 - rinuncia dopo 25 secondi se una camera non risponde. Nell'originale l'attesa è senza
   limite: una camera spenta può bloccare, dopo qualche minuto, il video di tutte;
 - usa una sola connessione MQTT al cloud Tuya per tutte le camere. Nell'originale ogni
-  stream ne apre una con lo stesso identificativo e il broker butta fuori la precedente:
-  con più camere (o SD e HD insieme) le risposte delle camere si perdono e il video non
-  parte;
+  stream chiede nuove credenziali e apre una connessione sua, ma Tuya ne tiene una sola
+  per account: ogni nuova connessione fa cadere la precedente, e con più camere (o SD e HD
+  insieme) le offerte e le risposte delle camere si perdono e il video non parte;
 - se uno stream non parte o perde la connessione, chiude i client RTSP collegati, che si
   ricollegano subito invece di restare in attesa senza video fino al loro timeout;
 - tiene spento di default il watchdog interno, che ogni 75 secondi apriva tutte le

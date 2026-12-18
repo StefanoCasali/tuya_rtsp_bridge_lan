@@ -9,12 +9,14 @@ pkg/rtsp/bridge.go
   - give up after a timeout
   - release peer connection, MQTT client and camera session when the start fails
 
-pkg/tuya/mqtt.go
-  Every stream opened its own MQTT connection, all with the same client ID (web_<msid>).
-  The broker drops the older connection when a new one arrives with the same ID, so with
-  several cameras (or SD + HD) the connections kept kicking each other out and the camera
-  answers were lost ("no answer", "camera client disconnected").
-  - one MQTT connection per account, shared by all streams and reference counted
+pkg/tuya/mqtt.go (and the MQTT setup in bridge.go)
+  Every stream fetched new MQTT credentials and opened its own MQTT connection. Tuya keeps
+  one such connection per account: each new one drops the previous, whose auto-reconnect
+  then drops the new one. With several cameras (or SD + HD) the offers and candidates were
+  lost ("mqtt client is closed", "no answer", "camera client disconnected").
+  - one MQTT connection per account, shared by all streams and reference counted; new
+    credentials are fetched only when there is no working connection
+  - a connection that is replaced is disconnected, so it does not fight the new one
   - the camera session map is locked (it is now used by several streams at once)
   - after a reconnect the client is usable again (closed stayed true for ever)
 
@@ -110,6 +112,45 @@ func (wb *WebRTCBridge) Start() (err error) {
 	}()
 """,
 )
+replace_once(
+    """	// Get app info
+	appInfo, err := tuya.GetAppInfo(httpClient, wb.user.SessionData.ServerHost)
+	if err != nil {
+		return fmt.Errorf("failed to get app info: %v", err)
+	}
+
+	// Get MQTT config
+	mqttConfig, err := tuya.GetMQTTConfig(httpClient, wb.user.SessionData.ServerHost)
+	if err != nil {
+		return fmt.Errorf("failed to get MQTT config: %v", err)
+	}
+
+	// Connect to MQTT broker
+	wb.mqttClient, err = tuya.NewMqttClient(
+		appInfo.Result.ClientId,
+		wb.user.SessionData.LoginResult.Domain.MobileMqttsUrl,
+		&mqttConfig.Result,
+	)
+""",
+    """	// One MQTT connection per account, shared by every stream (patch): new credentials
+	// and a new connection would make the broker drop the connection of the others.
+	wb.mqttClient, err = tuya.SharedMqttClient(wb.user.UserKey, func() (*tuya.MQTTClient, error) {
+		appInfo, err := tuya.GetAppInfo(httpClient, wb.user.SessionData.ServerHost)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get app info: %v", err)
+		}
+		mqttConfig, err := tuya.GetMQTTConfig(httpClient, wb.user.SessionData.ServerHost)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get MQTT config: %v", err)
+		}
+		return tuya.NewMqttClient(
+			appInfo.Result.ClientId,
+			wb.user.SessionData.LoginResult.Domain.MobileMqttsUrl,
+			&mqttConfig.Result,
+		)
+	})
+""",
+)
 replace_once("wb.mqttClient.Connected.Wait()", 'waitTimeout(&wb.mqttClient.Connected, "mqtt")')
 replace_once("wb.waiter.Wait()", 'waitTimeout(&wb.waiter, "camera")')
 # the MQTT connection is shared now: forget this camera session before releasing it
@@ -149,8 +190,8 @@ replace_once(
 	camMu sync.Mutex
 }
 
-// One MQTT connection per account, shared by every stream (patch). The broker allows
-// one connection per client ID, and the client ID is the same for every stream.
+// One MQTT connection per account, shared by every stream (patch). Tuya keeps one
+// connection per account: a new one makes the broker drop the previous.
 var (
 	sharedMqttMu sync.Mutex
 	sharedMqtt   = map[string]*MQTTClient{}
@@ -173,9 +214,9 @@ func mqttReady(c *MQTTClient) bool {
 	}
 }
 
-func NewMqttClient(clientId, mobileMqttsUrl string, mqttConfig *MQTConfig) (*MQTTClient, error) {
-	key := mobileMqttsUrl + "|" + mqttConfig.Msid
-
+// SharedMqttClient returns the account's MQTT connection, opening it with open() only
+// when there is none that works (patch).
+func SharedMqttClient(key string, open func() (*MQTTClient, error)) (*MQTTClient, error) {
 	sharedMqttMu.Lock()
 	defer sharedMqttMu.Unlock()
 
@@ -184,11 +225,13 @@ func NewMqttClient(clientId, mobileMqttsUrl string, mqttConfig *MQTConfig) (*MQT
 			c.refs++
 			return c, nil
 		}
-		// broken: leave it to the streams still holding it, open a new one
+		// broken: stop its auto-reconnect, or it would drop the new connection
 		delete(sharedMqtt, key)
+		c.closed = true
+		c.mqtt.Disconnect(0)
 	}
 
-	c, err := newMqttClient(clientId, mobileMqttsUrl, mqttConfig)
+	c, err := open()
 	if err != nil {
 		return nil, err
 	}
@@ -198,10 +241,6 @@ func NewMqttClient(clientId, mobileMqttsUrl string, mqttConfig *MQTConfig) (*MQT
 	return c, nil
 }
 """,
-)
-replace_once(
-    "func NewMqttClient(clientId, mobileMqttsUrl string, mqttConfig *MQTConfig) (*MQTTClient, error) {\n\tclient := &MQTTClient{",
-    "func newMqttClient(clientId, mobileMqttsUrl string, mqttConfig *MQTConfig) (*MQTTClient, error) {\n\tclient := &MQTTClient{",
 )
 replace_once(
     """func (c *MQTTClient) Stop() {
